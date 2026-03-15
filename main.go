@@ -1,0 +1,255 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	DeepSeekAPIURL = "https://api.deepseek.com/v1/chat/completions"
+	MODEL_NAME     = "deepseek-chat"
+	TEMPERATURE    = 0.7
+	MAX_TOKENS     = 2000
+)
+
+var SessionPrompt = "You are a coding agent at " + os.Getenv("PWD") + ". Use bash to solve tasks. Act, don't explain. Reply with ZH-CN."
+
+var APIKEY string
+var SigChan chan os.Signal
+var ReadChan chan string
+var WriteChan chan string // ai response channel
+var ErrChan chan error
+
+var Client *ChatClient
+var Session *ChatSession
+var Agent *ChatAgent
+
+var History []Message
+
+type Message struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+}
+
+type ChatRequest struct {
+	Model    string    `json:"model"`
+	Messages []Message `json:"messages"`
+
+	Tools      []Tool      `json:"tools,omitempty"`
+	ToolChoice interface{} `json:"tool_choice,omitempty"`
+
+	Temperature float64 `json:"temperature,omitempty"`
+	MaxTokens   int     `json:"max_tokens,omitempty"`
+	Stream      bool    `json:"stream,omitempty"`
+}
+
+type ChatResponse struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	Choices []struct {
+		Index        int     `json:"index"`
+		Message      Message `json:"message"`
+		FinishReason string  `json:"finish_reason"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+type ChatClient struct {
+	apiKey     string
+	httpClient *http.Client
+}
+
+func NewChatClient(apiKey string) *ChatClient {
+	return &ChatClient{
+		apiKey: apiKey,
+		httpClient: &http.Client{
+			Timeout: 20 * time.Second,
+		},
+	}
+}
+
+func (c *ChatClient) SendChatCompletion(messages []Message) (string, error) {
+	request := ChatRequest{
+		Model:       MODEL_NAME,
+		Messages:    messages,
+		Temperature: TEMPERATURE,
+		MaxTokens:   MAX_TOKENS,
+		Stream:      false,
+	}
+
+	jsonData, err := json.Marshal(request)
+	if err != nil {
+		return "", fmt.Errorf("marshal request failed: %v", err)
+	}
+
+	req, err := http.NewRequest("POST", DeepSeekAPIURL, bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("create request failed: %v", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("send request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read response failed: %v", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API returned error: %s, status code: %d", string(body), resp.StatusCode)
+	}
+
+	var chatResponse ChatResponse
+	err = json.Unmarshal(body, &chatResponse)
+	if err != nil {
+		return "", fmt.Errorf("unmarshal response failed: %v", err)
+	}
+
+	if len(chatResponse.Choices) == 0 {
+		return "", fmt.Errorf("API returned empty response")
+	}
+
+	return chatResponse.Choices[0].Message.Content, nil
+}
+
+func (c *ChatClient) SendMessage(content string) (string, error) {
+	messages := []Message{
+		{
+			Role:    "user",
+			Content: content,
+		},
+	}
+	return c.SendChatCompletion(messages)
+}
+
+func (c *ChatClient) SendMessageWithHistory(messages []Message) (string, error) {
+	return c.SendChatCompletion(messages)
+}
+
+func init() {
+	file, err := os.ReadFile(".apikey")
+	if err != nil {
+		fmt.Printf("read API key failed: %v\n", err)
+		return
+	}
+	APIKEY = string(bytes.TrimSpace(file))
+
+	Client = NewChatClient(APIKEY)
+	// Session = NewChatSession(Client, SessionPrompt)
+
+	SigChan = make(chan os.Signal, 1)
+	signal.Notify(SigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	ReadChan = make(chan string, 1)
+	ErrChan = make(chan error, 1)
+	WriteChan = make(chan string, 1)
+
+	Agent = NewChatAgent(Client, SessionPrompt)
+
+	strict := false
+	Agent.RegisterTool(BashTool(strict))
+	Agent.RegisterTool(FileReadTool(strict))
+
+	if err := InitLogger("claude_code.log", true); err != nil {
+		fmt.Printf("init logger failed: %v\n", err)
+		return
+	}
+	Log.Info("Logger initialized")
+}
+
+func readInput() (string, error) {
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Print("> ")
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		ErrChan <- err
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func handleSignals() {
+	for {
+		sig, ok := <-SigChan
+		if !ok {
+			break // chan was closed
+		}
+		Log.Info(fmt.Sprintf("Received signal:%v, bye...", sig))
+		os.Exit(0)
+	}
+}
+
+func session_loop() {
+	for {
+		line, err := readInput()
+		if err != nil {
+			Log.Error(fmt.Errorf("read input failed: %v", err))
+			os.Exit(1)
+		}
+		resp, err := Session.Send(line)
+		if err != nil {
+			Log.Error(fmt.Errorf("send message failed: %v", err))
+			os.Exit(1)
+		}
+		fmt.Println("-----------------------------")
+		fmt.Printf("%s\n", resp)
+		fmt.Println("-----------------------------")
+		// exec command
+	}
+}
+
+func agent_loop() {
+	Log.Info("Starting Agent Loop")
+	// using max iteration to prevent infinite loop
+	// in case of agent making wrong tool calls and keep calling itself
+	maxIterations := 16
+
+	for {
+		line, err := readInput()
+		if err != nil {
+			Log.Error(fmt.Errorf("read input failed: %v", err))
+			os.Exit(1)
+		}
+
+		Log.Info("User input: " + line)
+
+		resp, err := Agent.Send(line, maxIterations)
+		if err != nil {
+			Log.Error(fmt.Errorf("agent execution failed: %v", err))
+			os.Exit(1)
+		}
+
+		fmt.Println("-----------------------------")
+		fmt.Printf("%s\n", resp)
+		fmt.Println("-----------------------------")
+	}
+}
+
+func main() {
+	
+
+	go handleSignals()
+	agent_loop()
+}
