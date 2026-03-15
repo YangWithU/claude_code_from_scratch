@@ -21,6 +21,8 @@ const (
 	LogTypeInfo       LogType = "INFO"
 )
 
+const MAX_TOOL_DISPLAY_LEN = 256
+
 type Logger struct {
 	consoleWriter io.Writer
 	fileWriter    io.Writer
@@ -109,8 +111,8 @@ func (l *Logger) ToolCall(iter int, toolName string, args string) {
 func (l *Logger) ToolResult(iter int, toolName string, result string) {
 	// Truncate result for summary if too long
 	displayResult := result
-	if len(displayResult) > 100 {
-		displayResult = displayResult[:97] + "..."
+	if len(displayResult) > MAX_TOOL_DISPLAY_LEN {
+		displayResult = displayResult[:MAX_TOOL_DISPLAY_LEN] + "..."
 	}
 	summary := fmt.Sprintf("Tool Result: %s => %s", toolName, displayResult)
 	l.write(LogTypeToolResult, iter, summary, map[string]string{

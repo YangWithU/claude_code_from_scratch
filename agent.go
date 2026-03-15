@@ -84,7 +84,7 @@ func (a *ChatAgent) Send(userMessage string, maxIterations int) (string, error) 
 			case "bash":
 				result, err = ExecuteBashCommand(toolCall.Function.Arguments)
 
-			case "file_read":
+			case "read_file":
 				result, err = ExecuteReadFile(toolCall.Function.Arguments)
 
 			default:

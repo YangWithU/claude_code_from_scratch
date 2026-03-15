@@ -233,6 +233,10 @@ func agent_loop() {
 			os.Exit(1)
 		}
 
+		if line == "" {
+			continue
+		}
+
 		Log.Info("User input: " + line)
 
 		resp, err := Agent.Send(line, maxIterations)
@@ -248,8 +252,6 @@ func agent_loop() {
 }
 
 func main() {
-	
-
 	go handleSignals()
 	agent_loop()
 }

@@ -1,1 +1,5 @@
 .apikey
+*.log
+
+bin/
+claude_code_from_scratch
