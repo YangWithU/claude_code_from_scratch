@@ -1,5 +1,7 @@
-.apikey
+.*
 *.log
 
 bin/
+ref/
+
 claude_code_from_scratch

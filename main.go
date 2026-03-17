@@ -19,9 +19,10 @@ const (
 	MODEL_NAME     = "deepseek-chat"
 	TEMPERATURE    = 0.7
 	MAX_TOKENS     = 2000
+	API_TIMEOUT    = 180 * time.Second
 )
 
-var SessionPrompt = "You are a coding agent at " + os.Getenv("PWD") + ". Use bash to solve tasks. Act, don't explain. Reply with ZH-CN."
+var SessionPrompt = "You are a coding agent at " + os.Getenv("PWD") + ". Use tools to solve tasks. Act, don't explain. Reply with ZH-CN."
 
 var APIKEY string
 var SigChan chan os.Signal
@@ -79,7 +80,7 @@ func NewChatClient(apiKey string) *ChatClient {
 	return &ChatClient{
 		apiKey: apiKey,
 		httpClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout: API_TIMEOUT,
 		},
 	}
 }
@@ -171,6 +172,7 @@ func init() {
 	strict := false
 	Agent.RegisterTool(BashTool(strict))
 	Agent.RegisterTool(FileReadTool(strict))
+	Agent.RegisterTool(FileEditTool(strict))
 
 	if err := InitLogger("claude_code.log", true); err != nil {
 		fmt.Printf("init logger failed: %v\n", err)

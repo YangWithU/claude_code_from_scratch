@@ -87,6 +87,9 @@ func (a *ChatAgent) Send(userMessage string, maxIterations int) (string, error) 
 			case "read_file":
 				result, err = ExecuteReadFile(toolCall.Function.Arguments)
 
+			case "edit_file":
+				result, err = ExecuteEditFile(toolCall.Function.Arguments)
+
 			default:
 				result = fmt.Sprintf("Unknown tool: %s", toolCall.Function.Name)
 			}
@@ -126,7 +129,7 @@ func (a *ChatAgent) sendRequest(request ChatRequest) (*ChatResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("send http request failed: %v", err)
 	}
-	defer httpReq.Body.Close()
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
