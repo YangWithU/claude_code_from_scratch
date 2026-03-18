@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -19,6 +21,7 @@ const (
 	MODEL_NAME     = "deepseek-chat"
 	TEMPERATURE    = 0.7
 	MAX_TOKENS     = 2000
+	MAX_ITERATIONS = 64
 	API_TIMEOUT    = 180 * time.Second
 )
 
@@ -182,14 +185,96 @@ func init() {
 }
 
 func readInput() (string, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return "", fmt.Errorf("stdin is not a terminal")
+	}
+
+	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		return "", fmt.Errorf("enable raw mode failed: %v", err)
+	}
+	defer func() {
+		if restoreErr := term.Restore(int(os.Stdin.Fd()), oldState); restoreErr != nil {
+			Log.Error(fmt.Errorf("restore terminal failed: %v", restoreErr))
+		}
+	}()
+
 	reader := bufio.NewReader(os.Stdin)
 	fmt.Print("> ")
-	line, err := reader.ReadString('\n')
-	if err != nil {
-		ErrChan <- err
-		return "", err
+	line := newLineBuffer()
+
+	render := func() {
+		content := line.String()
+		fmt.Printf("\r\033[K> %s", content)
+		tailWidth := line.tailDisplayWidth()
+		if tailWidth > 0 {
+			fmt.Printf("\033[%dD", tailWidth)
+		}
 	}
-	return strings.TrimSpace(line), nil
+
+	for {
+		r, _, readErr := reader.ReadRune()
+		if readErr != nil {
+			ErrChan <- readErr
+			return "", readErr
+		}
+
+		switch r {
+		case '\r', '\n':
+			fmt.Print("\n")
+			return strings.TrimSpace(line.String()), nil
+		case 127, '\b':
+			line.Backspace()
+			render()
+		case 1:
+			line.MoveToStart()
+			render()
+		case 5:
+			line.MoveToEnd()
+			render()
+		case 3:
+			return "", fmt.Errorf("input interrupted")
+		case 27:
+			next, _, nextErr := reader.ReadRune()
+			if nextErr != nil {
+				ErrChan <- nextErr
+				return "", nextErr
+			}
+			if next != '[' {
+				continue
+			}
+
+			direction, _, directionErr := reader.ReadRune()
+			if directionErr != nil {
+				ErrChan <- directionErr
+				return "", directionErr
+			}
+
+			switch direction {
+			case 'D':
+				line.MoveLeft()
+				render()
+			case 'C':
+				line.MoveRight()
+				render()
+			case '3':
+				tilde, _, tildeErr := reader.ReadRune()
+				if tildeErr != nil {
+					ErrChan <- tildeErr
+					return "", tildeErr
+				}
+				if tilde == '~' {
+					line.Delete()
+					render()
+				}
+			}
+		default:
+			if r >= 32 && r != 127 {
+				line.Insert(r)
+				render()
+			}
+		}
+	}
 }
 
 func handleSignals() {
@@ -224,10 +309,6 @@ func session_loop() {
 
 func agent_loop() {
 	Log.Info("Starting Agent Loop")
-	// using max iteration to prevent infinite loop
-	// in case of agent making wrong tool calls and keep calling itself
-	maxIterations := 16
-
 	for {
 		line, err := readInput()
 		if err != nil {
@@ -241,7 +322,9 @@ func agent_loop() {
 
 		Log.Info("User input: " + line)
 
-		resp, err := Agent.Send(line, maxIterations)
+		// using max iteration to prevent infinite loop
+		// in case of agent making wrong tool calls and keep calling itself
+		resp, err := Agent.Send(line, MAX_ITERATIONS)
 		if err != nil {
 			Log.Error(fmt.Errorf("agent execution failed: %v", err))
 			os.Exit(1)

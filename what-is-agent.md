@@ -26,5 +26,26 @@ def agent_run(user_goal: str):
 ```
 
 
+# How it works?
 
+1. 多轮对话原理：每次都发送完整上下文，全量发送
+https://api-docs.deepseek.com/zh-cn/guides/multi_round_chat
+
+Minimax：同样无状态全量发送
+https://platform.minimax.io/docs/api-reference/text-anthropic-api
+
+2. 模型提供商的 "无状态" 对话解决方案：磁盘缓存
+https://api-docs.deepseek.com/zh-cn/guides/kv_cache
+
+2.1 少数提供商的 "有状态" 对话解决方案：对话id
+
+Google:
+https://ai.google.dev/gemini-api/docs/interactions?hl=zh-cn&ua=chat#server-side-state
+https://ai.google.dev/gemini-api/docs/interactions?hl=zh-cn&ua=chat#stateful-conversation
+
+Openai: Assistants API 
+https://developers.openai.com/cookbook/examples/assistants_api_overview_python#chat-completions-api-vs-assistants-api
+
+3. 实现代码编写，内容搜索等等功能的底层原理：函数调用
+https://api-docs.deepseek.com/zh-cn/guides/tool_calls
 
