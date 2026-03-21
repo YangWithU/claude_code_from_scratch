@@ -33,6 +33,12 @@ func (a *ChatAgent) RegisterTool(tool Tool) {
 	a.tools = append(a.tools, tool)
 }
 
+func (a *ChatAgent) GetHistory() []Message {
+	history := make([]Message, len(a.messages))
+	copy(history, a.messages)
+	return history
+}
+
 func (a *ChatAgent) Send(userMessage string, maxIterations int) (string, error) {
 	a.messages = append(a.messages, Message{Role: "user", Content: userMessage})
 

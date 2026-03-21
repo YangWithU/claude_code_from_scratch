@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -156,7 +157,7 @@ func init() {
 	file, err := os.ReadFile(".apikey")
 	if err != nil {
 		fmt.Printf("read API key failed: %v\n", err)
-		return
+		os.Exit(1)
 	}
 	APIKEY = string(bytes.TrimSpace(file))
 
@@ -179,9 +180,66 @@ func init() {
 
 	if err := InitLogger("claude_code.log", true); err != nil {
 		fmt.Printf("init logger failed: %v\n", err)
-		return
+		os.Exit(1)
 	}
 	Log.Info("Logger initialized")
+}
+
+func getCurrentHistory() []Message {
+	if Agent != nil {
+		return Agent.GetHistory()
+	}
+	if Session != nil {
+		return Session.GetHistory()
+	}
+	return nil
+}
+
+func printCurrentHistory() {
+	history := getCurrentHistory()
+
+	fmt.Println("---------------------- DEBUG HISTORY ----------------------")
+	if len(history) == 0 {
+		fmt.Println("(empty)")
+		fmt.Println("-----------------------------------------------------------")
+		return
+	}
+
+	for i, msg := range history {
+		fmt.Printf("[%d] role=%s", i, msg.Role)
+		if msg.ToolCallID != "" {
+			fmt.Printf(" tool_call_id=%s", msg.ToolCallID)
+		}
+		fmt.Println()
+		if msg.Content != "" {
+			fmt.Printf("    content: %s\n", msg.Content)
+		}
+		if len(msg.ToolCalls) > 0 {
+			fmt.Printf("    tool_calls: %d\n", len(msg.ToolCalls))
+		}
+	}
+	fmt.Println("-----------------------------------------------------------")
+}
+
+func exportCurrentHistoryToFile(filePath string) error {
+	history := getCurrentHistory()
+	jsonData, err := json.MarshalIndent(history, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal history failed: %v", err)
+	}
+
+	dir := filepath.Dir(filePath)
+	if dir != "." && dir != "" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("create directory failed: %v", err)
+		}
+	}
+
+	if err := os.WriteFile(filePath, jsonData, 0644); err != nil {
+		return fmt.Errorf("write history file failed: %v", err)
+	}
+
+	return nil
 }
 
 func readInput() (string, error) {
@@ -222,7 +280,24 @@ func readInput() (string, error) {
 		switch r {
 		case '\r', '\n':
 			fmt.Print("\n")
-			return strings.TrimSpace(line.String()), nil
+			input := strings.TrimSpace(line.String())
+			if strings.HasPrefix(input, "/debug") {
+				parts := strings.Fields(input)
+				if len(parts) == 1 && parts[0] == "/debug" {
+					printCurrentHistory()
+					return "", nil
+				}
+
+				if len(parts) == 2 && parts[0] == "/debug" {
+					if err := exportCurrentHistoryToFile(parts[1]); err != nil {
+						fmt.Printf("export debug history failed: %v\n", err)
+					} else {
+						fmt.Printf("debug history exported to: %s\n", parts[1])
+					}
+					return "", nil
+				}
+			}
+			return input, nil
 		case 127, '\b':
 			line.Backspace()
 			render()
@@ -295,6 +370,9 @@ func session_loop() {
 			Log.Error(fmt.Errorf("read input failed: %v", err))
 			os.Exit(1)
 		}
+		if line == "" {
+			continue
+		}
 		resp, err := Session.Send(line)
 		if err != nil {
 			Log.Error(fmt.Errorf("send message failed: %v", err))
@@ -330,9 +408,9 @@ func agent_loop() {
 			os.Exit(1)
 		}
 
-		fmt.Println("-----------------------------")
+		fmt.Println("--------------------------------------------------------")
 		fmt.Printf("%s\n", resp)
-		fmt.Println("-----------------------------")
+		fmt.Println("--------------------------------------------------------")
 	}
 }
 
