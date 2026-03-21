@@ -58,7 +58,7 @@ func (a *ChatAgent) Send(userMessage string, maxIterations int) (string, error) 
 		// get the response which may contain assistant message and tool calls
 		resp, err := a.sendRequest(req)
 		if err != nil {
-			Log.Error(err)
+			Log.Error("%s", err.Error())
 			return "", err
 		}
 
@@ -78,7 +78,7 @@ func (a *ChatAgent) Send(userMessage string, maxIterations int) (string, error) 
 			return assistantMsg.Content, nil
 		}
 
-		Log.Info(fmt.Sprintf("Iteration %d, assistant called %d tools", i+1, len(assistantMsg.ToolCalls)))
+		Log.Info("%s", fmt.Sprintf("Iteration %d, assistant called %d tools", i+1, len(assistantMsg.ToolCalls)))
 
 		// now handle the tool calls
 		for _, toolCall := range assistantMsg.ToolCalls {

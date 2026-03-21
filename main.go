@@ -24,6 +24,8 @@ const (
 	MAX_TOKENS     = 2000
 	MAX_ITERATIONS = 64
 	API_TIMEOUT    = 180 * time.Second
+
+	DEBUG_HISTORY_FILE = "debug_history.json"
 )
 
 var SessionPrompt = "You are a coding agent at " + os.Getenv("PWD") + ". Use tools to solve tasks. Act, don't explain. Reply with ZH-CN."
@@ -185,44 +187,15 @@ func init() {
 	Log.Info("Logger initialized")
 }
 
-func getCurrentHistory() []Message {
-	if Agent != nil {
-		return Agent.GetHistory()
-	}
-	if Session != nil {
-		return Session.GetHistory()
+func getAgentHistory(a *ChatAgent) []Message {
+	if a != nil {
+		return a.GetHistory()
 	}
 	return nil
 }
 
-func printCurrentHistory() {
-	history := getCurrentHistory()
-
-	fmt.Println("---------------------- DEBUG HISTORY ----------------------")
-	if len(history) == 0 {
-		fmt.Println("(empty)")
-		fmt.Println("-----------------------------------------------------------")
-		return
-	}
-
-	for i, msg := range history {
-		fmt.Printf("[%d] role=%s", i, msg.Role)
-		if msg.ToolCallID != "" {
-			fmt.Printf(" tool_call_id=%s", msg.ToolCallID)
-		}
-		fmt.Println()
-		if msg.Content != "" {
-			fmt.Printf("    content: %s\n", msg.Content)
-		}
-		if len(msg.ToolCalls) > 0 {
-			fmt.Printf("    tool_calls: %d\n", len(msg.ToolCalls))
-		}
-	}
-	fmt.Println("-----------------------------------------------------------")
-}
-
 func exportCurrentHistoryToFile(filePath string) error {
-	history := getCurrentHistory()
+	history := getAgentHistory(Agent)
 	jsonData, err := json.MarshalIndent(history, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal history failed: %v", err)
@@ -243,6 +216,7 @@ func exportCurrentHistoryToFile(filePath string) error {
 }
 
 func readInput() (string, error) {
+
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return "", fmt.Errorf("stdin is not a terminal")
 	}
@@ -251,9 +225,13 @@ func readInput() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("enable raw mode failed: %v", err)
 	}
+	var postRestoreLog func()
 	defer func() {
 		if restoreErr := term.Restore(int(os.Stdin.Fd()), oldState); restoreErr != nil {
-			Log.Error(fmt.Errorf("restore terminal failed: %v", restoreErr))
+			Log.Error("restore terminal failed: %v", restoreErr)
+		}
+		if postRestoreLog != nil {
+			postRestoreLog()
 		}
 	}()
 
@@ -279,20 +257,19 @@ func readInput() (string, error) {
 
 		switch r {
 		case '\r', '\n':
-			fmt.Print("\n")
+			fmt.Print("\r\n")
 			input := strings.TrimSpace(line.String())
 			if strings.HasPrefix(input, "/debug") {
 				parts := strings.Fields(input)
 				if len(parts) == 1 && parts[0] == "/debug" {
-					printCurrentHistory()
-					return "", nil
-				}
-
-				if len(parts) == 2 && parts[0] == "/debug" {
-					if err := exportCurrentHistoryToFile(parts[1]); err != nil {
-						fmt.Printf("export debug history failed: %v\n", err)
+					if err := exportCurrentHistoryToFile(DEBUG_HISTORY_FILE); err != nil {
+						postRestoreLog = func() {
+							Log.Error("export debug history failed: %v", err)
+						}
 					} else {
-						fmt.Printf("debug history exported to: %s\n", parts[1])
+						postRestoreLog = func() {
+							Log.Info("debug history exported to: %s", DEBUG_HISTORY_FILE)
+						}
 					}
 					return "", nil
 				}
@@ -301,15 +278,15 @@ func readInput() (string, error) {
 		case 127, '\b':
 			line.Backspace()
 			render()
-		case 1:
+		case 1: // Ctrl+A
 			line.MoveToStart()
 			render()
-		case 5:
+		case 5: // Ctrl+E
 			line.MoveToEnd()
 			render()
-		case 3:
+		case 3: // Ctrl+C
 			return "", fmt.Errorf("input interrupted")
-		case 27:
+		case 27: // Escape sequence, possibly arrow keys or delete
 			next, _, nextErr := reader.ReadRune()
 			if nextErr != nil {
 				ErrChan <- nextErr
@@ -352,22 +329,11 @@ func readInput() (string, error) {
 	}
 }
 
-func handleSignals() {
-	for {
-		sig, ok := <-SigChan
-		if !ok {
-			break // chan was closed
-		}
-		Log.Info(fmt.Sprintf("Received signal:%v, bye...", sig))
-		os.Exit(0)
-	}
-}
-
 func session_loop() {
 	for {
 		line, err := readInput()
 		if err != nil {
-			Log.Error(fmt.Errorf("read input failed: %v", err))
+			Log.Error("read input failed: %v", err)
 			os.Exit(1)
 		}
 		if line == "" {
@@ -375,7 +341,7 @@ func session_loop() {
 		}
 		resp, err := Session.Send(line)
 		if err != nil {
-			Log.Error(fmt.Errorf("send message failed: %v", err))
+			Log.Error("send message failed: %v", err)
 			os.Exit(1)
 		}
 		fmt.Println("-----------------------------")
@@ -390,7 +356,7 @@ func agent_loop() {
 	for {
 		line, err := readInput()
 		if err != nil {
-			Log.Error(fmt.Errorf("read input failed: %v", err))
+			Log.Error("read input failed: %v", err)
 			os.Exit(1)
 		}
 
@@ -398,13 +364,13 @@ func agent_loop() {
 			continue
 		}
 
-		Log.Info("User input: " + line)
+		Log.Info("%s", "User input: "+line)
 
 		// using max iteration to prevent infinite loop
 		// in case of agent making wrong tool calls and keep calling itself
 		resp, err := Agent.Send(line, MAX_ITERATIONS)
 		if err != nil {
-			Log.Error(fmt.Errorf("agent execution failed: %v", err))
+			Log.Error("agent execution failed: %v", err)
 			os.Exit(1)
 		}
 
@@ -415,6 +381,5 @@ func agent_loop() {
 }
 
 func main() {
-	go handleSignals()
 	agent_loop()
 }

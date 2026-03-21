@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"golang.org/x/term"
 )
 
 type LogType string
@@ -51,6 +53,10 @@ func InitLogger(logPath string, debug bool) error {
 
 func (l *Logger) write(logType LogType, iter int, summary string, detail interface{}) {
 	ts := time.Now().Format("2006-01-02 15:04:05")
+	lineEnding := "\n"
+	if file, ok := l.consoleWriter.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		lineEnding = "\r\n"
+	}
 
 	// Console output: Concise
 	prefix := fmt.Sprintf("[%s] [%s]", ts, logType)
@@ -59,10 +65,10 @@ func (l *Logger) write(logType LogType, iter int, summary string, detail interfa
 	}
 
 	if logType == LogTypeError {
-		fmt.Fprintf(l.consoleWriter, "\033[31m%s %s\033[0m\n", prefix, summary)
+		fmt.Fprintf(l.consoleWriter, "\033[31m%s %s\033[0m%s", prefix, summary, lineEnding)
 	} else {
 		// print to stdout for info
-		fmt.Fprintf(l.consoleWriter, "%s %s\n", prefix, summary)
+		fmt.Fprintf(l.consoleWriter, "%s %s%s", prefix, summary, lineEnding)
 	}
 
 	// File output: Detailed JSON
@@ -82,12 +88,12 @@ func (l *Logger) write(logType LogType, iter int, summary string, detail interfa
 	}
 }
 
-func (l *Logger) Info(msg string) {
-	l.write(LogTypeInfo, 0, msg, nil)
+func (l *Logger) Info(msg string, args ...interface{}) {
+	l.write(LogTypeInfo, 0, fmt.Sprintf(msg, args...), nil)
 }
 
-func (l *Logger) Error(err error) {
-	l.write(LogTypeError, 0, err.Error(), nil)
+func (l *Logger) Error(err string, args ...interface{}) {
+	l.write(LogTypeError, 0, fmt.Sprintf(err, args...), nil)
 }
 
 func (l *Logger) Request(iter int, req ChatRequest) {
